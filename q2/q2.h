@@ -18,6 +18,9 @@ void Q2_FbLog(void);
 void Q2_Blit(unsigned char* page, unsigned line, const BitmapCol* src, int w, int h, int stride);
 void Q2_Input(const char* datagram);
 void Q2_InputClose(void);
+/* a controller through q2pad: one "p ..." datagram into the pad state (0: not one); the socket's close */
+int  Q2Pad_Parse(const char* datagram);
+void Q2Pad_Close(void);
 int  Q2_KeyFor(int code, cc_bool menu);
 int  Q2_GameAction(int code, cc_bool down);
 void Q2_KeyboardStep(int dir);

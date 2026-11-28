@@ -1,0 +1,37 @@
+# a Bluetooth controller through q2pad: AT_SECONDS DATAGRAM ("p BUTTONS LX LY RX RY LT RT")
+3.0 snap pad0-start
+# resting noise from a real 1708 (inside the dead zone): nothing should move
+3.1 p 0 576 497 -1054 1347 0 0
+4.0 snap pad1-rest
+# left stick forward (y rising down, so up is negative): walk
+4.1 p 0 0 -30000 0 0 0 0
+5.6 p 0 0 0 0 0 0 0
+5.8 snap pad2-walked
+# right stick right: look right
+6.0 p 0 0 0 26000 0 0 0
+6.8 p 0 0 0 0 0 0 0
+7.0 snap pad3-looked
+# right stick up: look up
+7.1 p 0 0 0 0 -26000 0 0
+7.5 p 0 0 0 0 0 0 0
+7.7 snap pad4-up
+# RB: the next hotbar slot
+8.0 p 20 0 0 0 0 0 0
+8.1 p 0 0 0 0 0 0 0
+8.4 snap pad5-hotbar
+# A twice quickly: flying on
+8.6 p 1 0 0 0 0 0 0
+8.7 p 0 0 0 0 0 0 0
+8.8 p 1 0 0 0 0 0 0
+8.9 p 0 0 0 0 0 0 0
+# Y: the inventory, then Y again to close it
+9.2 p 8 0 0 0 0 0 0
+9.3 p 0 0 0 0 0 0 0
+9.7 snap pad6-inventory
+9.8 p 8 0 0 0 0 0 0
+9.9 p 0 0 0 0 0 0 0
+10.2 snap pad7-closed
+# Menu: pause
+10.4 p 80 0 0 0 0 0 0
+10.5 p 0 0 0 0 0 0 0
+11.0 snap pad8-pause

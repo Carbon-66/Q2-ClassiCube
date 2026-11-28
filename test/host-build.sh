@@ -10,7 +10,7 @@ if [ ! -f $OUT/obj/.headers ] || [ -n "$(find q2 classicube/src test/host-build.
     rm -f $OUT/obj/*.o
 fi
 touch $OUT/obj/.headers
-CF="-O1 -g -fno-strict-aliasing -fno-math-errno -DPLAT_Q2 -D_GNU_SOURCE -Iclassicube/src -Iq2"
+CF="-O1 -g -fno-strict-aliasing -fno-math-errno -DPLAT_Q2 -D_GNU_SOURCE -Iclassicube/src -Iq2 -DQ2PAD_DEBUG"
 for src in classicube/src/*.c q2/Platform_Q2.c q2/Window_Q2.c q2/Audio_Q2.c test/alsa_fake.c; do
     name=$(basename $src .c)
     obj=$OUT/obj/$name.o

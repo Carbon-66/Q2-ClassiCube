@@ -127,6 +127,37 @@ assert same('d2-off', 'd3-slow', pos), 'two slow presses toggled flying'
 PY
 echo "double jump: ok"
 
+echo "== a Bluetooth controller through q2pad: still at rest, walk forward, look right and up, hotbar, A twice flies, Y inventory, pause"
+rm -rf $CARD
+CARD=$CARD INPUTS=test/pad.txt SECONDS_RUN=12 test/run-host.sh > test/out/pad.txt
+grep -q "exit status 0" test/out/pad.txt || fail "exit status"
+[ ! -e /tmp/q2pad.client ] || fail "controller socket left behind"
+python3 - $CARD/.classicube/classicube.log <<'PY' || fail "the controller"
+import re, sys
+from PIL import ImageChops, Image
+def same(a, b):  # below the FPS and position lines, no pixel changed by more than a shade
+    a, b = (Image.open(f'test/out/{n}.png').convert('RGB') for n in (a, b))
+    d = ImageChops.difference(a.crop((0, 130, a.width, a.height)), b.crop((0, 130, b.width, b.height)))
+    return d.convert('L').point(lambda v: 255 if v > 24 else 0).getbbox() is None
+log = open(sys.argv[1]).read()
+faces = [tuple(map(int, m)) for m in re.findall(r'pad: yaw (\d+) pitch (\d+)', log)]
+zs = [int(m) for m in re.findall(r'pad: z10 (-?\d+)', log)]
+assert faces[0][0] == 0, f'started facing yaw {faces[0][0]}, not 0'
+assert zs[1] < zs[0] and min(zs) < zs[0] - 10, f'pushed up at yaw 0, z went {zs[0] / 10} -> {min(zs) / 10}, {max(zs) / 10} (forward is -z)'
+assert 'pad: flying 1' in log, 'A twice quickly flew nowhere'
+assert not same('pad5-hotbar', 'pad6-inventory'), 'Y opened no inventory'
+assert same('pad5-hotbar', 'pad7-closed') or not same('pad6-inventory', 'pad7-closed'), 'Y again left the inventory open'
+assert same('pad0-start', 'pad1-rest'), 'a resting stick moved something'
+assert not same('pad1-rest', 'pad2-walked'), 'the left stick walked nowhere'
+yaw = max(y for y, p in faces)
+assert 40 < yaw < 120, f'the right stick turned {yaw} degrees right in 0.8 s'
+pitch = faces[-1][1]
+assert 270 < pitch < 350, f'pushed up, pitch is {pitch} (270-360 is looking up)'
+assert not same('pad4-up', 'pad5-hotbar'), 'RB moved no hotbar slot'
+assert not same('pad7-closed', 'pad8-pause'), 'Menu opened no pause menu'
+PY
+echo "controller: ok"
+
 echo "== without q2app's audio=1 (no arguments): the game says so"
 rm -rf $CARD
 CARD=$CARD GAME_ARGS= INPUTS=/dev/null SECONDS_RUN=5 test/run-host.sh > test/out/run8.txt

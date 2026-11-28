@@ -5,7 +5,8 @@ then waits until SECONDS have passed. A DATAGRAM of "burst N X Y [MS]" sends N t
 around (X, Y), MS milliseconds apart (0: at once); "hold N X Y MS" sends N moves to (X, Y) itself, a
 resting finger as Q2 Pod reports one; "ev 1" or "ev 0" writes BTN_TOUCH down or up to the FIFO named by
 Q2_TOUCHDEV (the game reads it as the touchscreen's device). With Q2POD_DROP=1 a datagram goes as Q2 Pod sends it (MSG_DONTWAIT), dropped when
-the game's queue is full, not waited for."""
+the game's queue is full, not waited for. A DATAGRAM of "p ..." goes to /tmp/q2pad.client, as q2pad
+sends a controller's state."""
 import os, shutil, socket, struct, subprocess, sys, time
 start = time.time()
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -34,7 +35,8 @@ for at, msg in lines:
     for i, m in enumerate(msgs):
         if i and gap and msg.split()[0] in ('burst', 'hold'): time.sleep(gap / 1000)
         try:
-            if os.environ.get('Q2POD_DROP'): sock.sendto(m.encode(), socket.MSG_DONTWAIT, '/tmp/q2-classicube.input.sock')
+            if m.startswith('p '): sock.sendto(m.encode(), '/tmp/q2pad.client')  # q2pad, the controller
+            elif os.environ.get('Q2POD_DROP'): sock.sendto(m.encode(), socket.MSG_DONTWAIT, '/tmp/q2-classicube.input.sock')
             else: sock.sendto(m.encode(), '/tmp/q2-classicube.input.sock')
         except FileNotFoundError: pass  # the game has gone (a tap's release after Quit)
         except BlockingIOError: pass    # the game's queue full: dropped, as Q2 Pod's are
