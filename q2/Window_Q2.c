@@ -25,11 +25,6 @@
  *   Previous     the hotbar slot to the left (in a menu: back)
  *   Next         the hotbar slot to the right
  *   Return       pause menu / back (on the keyboard: close it); hold to leave
- *
- * A Bluetooth controller (q2pad, Q2 Pod's patch/pad.c; see Gamepads below), as on ClassiCube's
- * consoles: left stick walk, right stick look, A jump (and rise while flying), B down while flying,
- * Y inventory, A twice quickly fly on or off, LT place, RT break, LB / RB the hotbar, left stick click sprint,
- * Menu pause, D-pad menus. Hold the Xbox button to leave.
  */
 #include "Window.h"
 #include "Platform.h"
@@ -46,7 +41,6 @@
 #include "Options.h"
 #include "Gui.h"
 #include "Inventory.h"
-#include "Entity.h"
 #include "VirtualKeyboard.h"
 #include "VirtualDialog.h"
 
@@ -288,8 +282,9 @@ static void InputOpen(void) {
 	}
 }
 
+void Q2_PadClose(void);
 void Q2_InputClose(void) {
-	Q2Pad_Close();
+	Q2_PadClose();
 	if (sock < 0) return;
 	/* with the thread waiting in recv the socket stays open (the process ends next) */
 	if (!ring_thread) { close(sock); sock = -1; }
@@ -326,6 +321,7 @@ void Window_Init(void) {
 	Gui_SetTouchUI(true);
 	InputOpen();
 	TouchDevOpen();
+	Gamepads_Init(); /* a controller through Devices */
 }
 
 void Window_Free(void) { Q2_InputClose(); }
@@ -736,146 +732,205 @@ void Window_DisableRawMouse(void) { Input.RawMode = false; }
 /*########################################################################################################################*
 *-------------------------------------------------------Gamepads----------------------------------------------------------*
 *#########################################################################################################################*/
-/* A Bluetooth controller through q2pad (Q2 Pod's patch/pad.c), which sends a game that binds
- * Q2PAD_SOCK each report as one text datagram, and while one does presses none of the Q2's own
- * controls but Return (the Xbox button, so holding it still leaves):
- *   p BUTTONS LX LY RX RY LT RT
- * BUTTONS in hex (A 1, B 2, X 4, Y 8, LB 10, RB 20, View 40, Menu 80, Xbox 100, LS 200, RS 400,
- * D-pad up 800, down 1000, left 2000, right 4000), the sticks -32768..32767 from centre with y
- * rising down, the triggers 0..1023. ClassiCube's own gamepad input does the rest: the left stick
- * walks and the right one looks (Gamepad_AxisBehaviour's defaults), and Q2PadBinds below. */
-#define Q2PAD_SOCK     "/tmp/q2pad.client"
-#define PAD_DEADZONE   2600 /* a 1708 at rest reads up to ~1350 off centre */
-#define PAD_TRIGGER_ON 250  /* of 1023 */
-#define PAD_ID         0x5132
-/* ClassiCube hands a stick to the camera as mouse units (x * 60 a second), so full tilt turns
- * ~7 degrees a second at the default sensitivity: the right stick is squared (fine aim near the
- * centre) and scaled to ~150 degrees a second at full tilt with the Q2's default (42). The
- * Sensitivity option still scales it. */
-#define PAD_LOOK_GAIN  16.0f
+/* A Bluetooth controller through Devices (q2-devices, Q2 Pod's Bluetooth app, from 1.24). While the
+ * game has a datagram socket bound at Q2_PAD_SOCK, Devices sends it each controller report as one
+ * line, "p BUTTONS LX LY RX RY LT RT" (buttons in hex; sticks -32768..32767, y rising down; triggers
+ * 0..1023; all zeros on a disconnect), and presses none of the Q2's own controls, except the Xbox
+ * button as Return (held, it leaves the game). A thread keeps the latest report (a sequence count
+ * around it, so the main thread never reads half of one), and Gamepads_Process, each frame, gives
+ * it to ClassiCube's gamepad input, as Minecraft lays a controller out:
+ *   left stick walk, right stick look; A jump (and as Centre: twice quickly flies, held flies up,
+ *   in a menu presses), B back in a menu and down in flight; Menu pause (Return); LB, RB the
+ *   hotbar (Previous, Next); LT place, RT break; X pick block, Y inventory; LS click speed; D-pad
+ *   walk, and moves through a menu's buttons (the left stick does too).
+ * A, B, Menu, LB and RB go through the Q2's own buttons' paths (OnKey), so they do what Centre,
+ * Return, Previous and Next do, double jump to fly and the on-screen keyboard included. q2app's
+ * needs=devices has the App Store install Devices with the game. */
+#define Q2_PAD_SOCK "/tmp/q2-devices.pad"
+#define PB_A 0x1
+#define PB_B 0x2
+#define PB_X 0x4
+#define PB_Y 0x8
+#define PB_LB 0x10
+#define PB_RB 0x20
+#define PB_VIEW 0x40
+#define PB_MENU 0x80
+#define PB_LS 0x200
+#define PB_RS 0x400
+#define PB_UP 0x800
+#define PB_DOWN 0x1000
+#define PB_LEFT 0x2000
+#define PB_RIGHT 0x4000
+#define PAD_DEADZONE 5000 /* of 32768: a resting Xbox stick drifts */
+#define PAD_TRIGGER  300  /* of 1023 */
+#define PAD_LOOK     20   /* the right stick's turn: a full push about 190 degrees a second */
 
-static int padSock = -1;
-static struct { unsigned btn; int lx, ly, rx, ry, lt, rt; cc_bool seen; } pad;
+struct PadState { unsigned btn; int lx, ly, rx, ry, lt, rt; };
+static struct PadState pad_latest;
+static unsigned pad_seq;   /* odd while the thread writes pad_latest */
+static unsigned pad_count; /* reports so far */
+static int pad_sock = -1;
 
-/* Minecraft console's layout: LT places, RT breaks, LB and RB step the hotbar, Y opens the
- * inventory, A twice quickly flies (as Centre does, DoubleJump), B goes down while flying, the left
- * stick's click sprints. X is free. The rest is PadBind_Defaults. */
-static BindMapping Q2PadBinds[BIND_COUNT];
+static void* PadThread(void* arg) {
+	char m[96];
+	for (;;) {
+		struct PadState p;
+		const char* q;
+		int n = (int)recv(pad_sock, m, sizeof(m) - 1, 0);
+		if (n < 0 && errno == EINTR) continue;
+		if (n < 0) break;
+		if (n < 2 || m[0] != 'p') continue;
+		m[n] = '\0';
 
-static void Q2Pad_Binds(void) {
-	Mem_Copy(Q2PadBinds, PadBind_Defaults, sizeof(Q2PadBinds));
-	Q2PadBinds[BIND_DELETE_BLOCK].button1 = CCPAD_ZR; Q2PadBinds[BIND_DELETE_BLOCK].button2 = 0;
-	Q2PadBinds[BIND_PLACE_BLOCK].button1  = CCPAD_ZL; Q2PadBinds[BIND_PLACE_BLOCK].button2  = 0;
-	Q2PadBinds[BIND_HOTBAR_LEFT].button1  = CCPAD_L;  Q2PadBinds[BIND_HOTBAR_LEFT].button2  = 0;
-	Q2PadBinds[BIND_HOTBAR_RIGHT].button1 = CCPAD_R;  Q2PadBinds[BIND_HOTBAR_RIGHT].button2 = 0;
-	Q2PadBinds[BIND_FLY].button1          = 0;        Q2PadBinds[BIND_FLY].button2          = 0; /* A twice */
-	Q2PadBinds[BIND_INVENTORY].button1    = CCPAD_4;  Q2PadBinds[BIND_INVENTORY].button2    = 0;
-	Q2PadBinds[BIND_CHAT].button1         = 0;        Q2PadBinds[BIND_CHAT].button2         = 0;
-	Q2PadBinds[BIND_FLY_DOWN].button1     = CCPAD_2;  Q2PadBinds[BIND_FLY_DOWN].button2     = 0;
-	Q2PadBinds[BIND_FLY_UP].button1       = 0;        Q2PadBinds[BIND_FLY_UP].button2       = 0; /* A rises */
-	Q2PadBinds[BIND_SPEED].button1        = CCPAD_LSTICK; Q2PadBinds[BIND_SPEED].button2    = 0;
-	Q2PadBinds[BIND_NOCLIP].button1       = 0;        Q2PadBinds[BIND_NOCLIP].button2       = 0;
-}
+		q = m + 1;
+		while (*q == ' ') q++;
+		p.btn = 0;
+		for (; *q && *q != ' '; q++) {
+			int d = *q >= '0' && *q <= '9' ? *q - '0' : (*q | 0x20) >= 'a' && (*q | 0x20) <= 'f' ? (*q | 0x20) - 'a' + 10 : -1;
+			if (d < 0) break;
+			p.btn = p.btn * 16 + d;
+		}
+		p.lx = Q2_ParseInt(q, &q); p.ly = Q2_ParseInt(q, &q);
+		p.rx = Q2_ParseInt(q, &q); p.ry = Q2_ParseInt(q, &q);
+		p.lt = Q2_ParseInt(q, &q); p.rt = Q2_ParseInt(q, &q);
 
-/* One "p ..." line into pad; 0 when it isn't one. */
-int Q2Pad_Parse(const char* m) {
-	const char* p = m + 2;
-	unsigned b = 0;
-	if (m[0] != 'p' || m[1] != ' ') return 0;
-	for (; *p && *p != ' '; p++) {
-		int h = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
-		if (h < 0) return 0;
-		b = b << 4 | h;
+		__atomic_store_n(&pad_seq, pad_seq + 1, __ATOMIC_RELEASE);
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		pad_latest = p;
+		__atomic_store_n(&pad_seq, pad_seq + 1, __ATOMIC_RELEASE);
+		__atomic_store_n(&pad_count, pad_count + 1, __ATOMIC_RELEASE);
 	}
-	pad.btn = b;
-	pad.lx = Q2_ParseInt(p, &p); pad.ly = Q2_ParseInt(p, &p);
-	pad.rx = Q2_ParseInt(p, &p); pad.ry = Q2_ParseInt(p, &p);
-	pad.lt = Q2_ParseInt(p, &p); pad.rt = Q2_ParseInt(p, &p);
-	pad.seen = true;
-	return 1;
-}
-
-static float PadAxis(int v) {
-	if (v > -PAD_DEADZONE && v < PAD_DEADZONE) return 0;
-	/* from the dead zone's edge, so a push starts at 0 rather than jumping to 8% */
-	v = v > 0 ? v - PAD_DEADZONE : v + PAD_DEADZONE;
-	return v / (32768.0f - PAD_DEADZONE);
+	return NULL;
 }
 
 void Gamepads_PreInit(void) { }
 
 void Gamepads_Init(void) {
 	struct sockaddr_un addr;
+	pthread_t t;
+	if (pad_sock >= 0) return; /* once */
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	memcpy(addr.sun_path, Q2PAD_SOCK, sizeof(Q2PAD_SOCK));
-	Q2Pad_Binds();
+	memcpy(addr.sun_path, Q2_PAD_SOCK, sizeof(Q2_PAD_SOCK));
 
-	padSock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	unlink(Q2PAD_SOCK);
-	if (padSock >= 0 && bind(padSock, (const void*)&addr, sizeof(addr))) {
-		Platform_LogConst("Couldn't bind the controller socket");
-		close(padSock); padSock = -1;
+	pad_sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (pad_sock < 0) return;
+	unlink(Q2_PAD_SOCK);
+	if (bind(pad_sock, (const void*)&addr, sizeof(addr)) || pthread_create(&t, NULL, PadThread, NULL)) {
+		Platform_LogConst("Controller: couldn't listen at " Q2_PAD_SOCK);
+		close(pad_sock); pad_sock = -1;
+		unlink(Q2_PAD_SOCK);
+		return;
 	}
+	Platform_LogConst("Controller: listening at " Q2_PAD_SOCK " (Devices)");
 }
 
-void Q2Pad_Close(void) {
-	if (padSock < 0) return;
-	close(padSock); padSock = -1;
-	unlink(Q2PAD_SOCK); /* q2pad's next send fails, and it drives the Q2 again */
+/* At the end: Devices drives the Q2 again once the socket's gone */
+void Q2_PadClose(void) {
+	if (pad_sock >= 0) unlink(Q2_PAD_SOCK);
+}
+
+/* ClassiCube's bindings for the controller (pad-... in options.txt overrides them; Controls in the
+ * pause menu's ⋯ rebinds them): the rest go through the Q2's buttons, above */
+static const BindMapping q2_padBinds[BIND_COUNT] = {
+	{ CCPAD_UP, 0 }, { CCPAD_DOWN, 0 }, { CCPAD_LEFT, 0 }, { CCPAD_RIGHT, 0 }, /* FORWARD BACK LEFT RIGHT */
+	{ 0, 0 }, { 0, 0 },                     /* JUMP (A: Centre), RESPAWN */
+	{ 0, 0 }, { 0, 0 },                     /* SET_SPAWN, CHAT */
+	{ CCPAD_4, 0 }, { 0, 0 },               /* INVENTORY (Y), FOG */
+	{ 0, 0 }, { 0, 0 },                     /* SEND_CHAT, TABLIST */
+	{ CCPAD_LSTICK, 0 }, { 0, 0 },          /* SPEED (LS), NOCLIP */
+	{ 0, 0 },                               /* FLY (A twice) */
+	{ 0, 0 }, { CCPAD_2, 0 },               /* FLY_UP (A held), FLY_DOWN (B) */
+	{ 0, 0 }, { 0, 0 },                     /* EXT_INPUT, HIDE_FPS */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, /* SCREENSHOT, FULLSCREEN, THIRD_PERSON, HIDE_GUI */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* AXIS_LINES, ZOOM_SCROLL, HALF_SPEED */
+	{ CCPAD_ZR, 0 }, { CCPAD_3, 0 }, { CCPAD_ZL, 0 }, /* DELETE (RT), PICK (X), PLACE (LT) */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* AUTOROTATE, HOTBAR_SWITCH, SMOOTH_CAMERA */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* DROP_BLOCK, IDOVERLAY, BREAK_LIQUIDS */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, /* LOOK_UP, LOOK_DOWN, LOOK_RIGHT, LOOK_LEFT */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* HOTBAR_1 to 3 */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* HOTBAR_4 to 6 */
+	{ 0, 0 }, { 0, 0 }, { 0, 0 },           /* HOTBAR_7 to 9 */
+	{ 0, 0 }, { 0, 0 }                      /* HOTBAR_LEFT, HOTBAR_RIGHT (LB, RB: Previous, Next) */
+};
+
+static struct {
+	unsigned count, btn;   /* the last report applied, and its buttons */
+	int port;              /* ClassiCube's gamepad port, once a report has come; -1 before */
+	int bCode;             /* the Q2 button B pressed (Return in a menu), 0: B as the gamepad's */
+	int look;              /* q2-padlook, read at the first report */
+} pad = { 0, 0, -1, 0, 0 };
+
+/* A Q2 button's press or release, as from Q2 Pod */
+static void PadKey(unsigned now, unsigned before, unsigned bit, int code) {
+	if ((now & bit) && !(before & bit)) OnKey('d', code);
+	if (!(now & bit) && (before & bit)) OnKey('u', code);
+}
+
+static float PadAxis(int v) {
+	if (v > -PAD_DEADZONE && v < PAD_DEADZONE) return 0;
+	/* from the dead zone's edge, so a push starts from nothing */
+	return (v > 0 ? v - PAD_DEADZONE : v + PAD_DEADZONE) / (32768.0f - PAD_DEADZONE);
 }
 
 void Gamepads_Process(float delta) {
-	static const struct { unsigned bit; int btn; } map[] = {
-		{ 0x0001, CCPAD_1 },     { 0x0002, CCPAD_2 },     { 0x0004, CCPAD_3 },      { 0x0008, CCPAD_4 },
-		{ 0x0010, CCPAD_L },     { 0x0020, CCPAD_R },     { 0x0040, CCPAD_SELECT }, { 0x0080, CCPAD_START },
-		{ 0x0200, CCPAD_LSTICK },{ 0x0400, CCPAD_RSTICK },
-		{ 0x0800, CCPAD_UP },    { 0x1000, CCPAD_DOWN },  { 0x2000, CCPAD_LEFT },   { 0x4000, CCPAD_RIGHT },
-	};
-	char m[96];
-	int n, i, port;
+	struct PadState p;
+	unsigned seq, count, was;
+	int tries = 0;
+	count = __atomic_load_n(&pad_count, __ATOMIC_ACQUIRE);
+	if (!count) return; /* no controller yet: no gamepad in ClassiCube's menus either */
 
-	/* the newest state wins: reports come faster than frames */
-	while (padSock >= 0 && (n = (int)recv(padSock, m, sizeof(m) - 1, MSG_DONTWAIT)) > 0) {
-		m[n] = '\0';
-		if (Q2Pad_Parse(m)) Q2_NoteInput(); /* the game's idle quit counts the controller */
-	}
-	if (!pad.seen) return;
+	do {
+		seq = __atomic_load_n(&pad_seq, __ATOMIC_ACQUIRE);
+		p = pad_latest;
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	} while ((seq & 1 || seq != __atomic_load_n(&pad_seq, __ATOMIC_ACQUIRE)) && ++tries < 100);
 
-	port = Gamepad_Connect(PAD_ID, Q2PadBinds);
-	/* A pressed twice quickly in the game: flying on or off, as Centre */
-	{
-		static unsigned prev;
-		if ((pad.btn & ~prev & 0x0001) && !InMenu()) DoubleJump(Stopwatch_Measure());
-		prev = pad.btn;
+	if (pad.port < 0) {
+		pad.port = Gamepad_Connect(0x51C2, q2_padBinds);
+		Platform_LogConst("Controller: its first report came");
 	}
-	for (i = 0; i < (int)Array_Elems(map); i++)
-		Gamepad_SetButton(port, map[i].btn, pad.btn & map[i].bit);
-	Gamepad_SetButton(port, CCPAD_ZL, pad.lt > PAD_TRIGGER_ON);
-	Gamepad_SetButton(port, CCPAD_ZR, pad.rt > PAD_TRIGGER_ON);
-	/* walking takes y as forward -1 (PlayerInputPad: zMoving is sin(atan2(x, y)), and a forward
-	 * key's zMoving is -1), so pushed up, which q2pad sends negative, it goes as it comes */
-	Gamepad_SetAxis(port, PAD_AXIS_LEFT,  PadAxis(pad.lx), PadAxis(pad.ly), delta);
-	{
-		float x = PadAxis(pad.rx), y = PadAxis(pad.ry);
-		x *= (x < 0 ? -x : x) * PAD_LOOK_GAIN;
-		y *= (y < 0 ? -y : y) * PAD_LOOK_GAIN;
-		/* the camera takes y as a mouse does, rising down (pushing up looks up); ClassiCube's
-		 * other backends pass it flipped, which looks down. Invert mouse still flips it. */
-		Gamepad_SetAxis(port, PAD_AXIS_RIGHT, x, y, delta);
+	if (count != pad.count) {
+		pad.count = count;
+		if (p.btn || PadAxis(p.lx) || PadAxis(p.ly) || PadAxis(p.rx) || PadAxis(p.ry) ||
+			p.lt > PAD_TRIGGER || p.rt > PAD_TRIGGER) Q2_NoteInput();
 	}
-#ifdef Q2PAD_DEBUG /* test/pad: where the player faces, where it stands, whether it flies */
+	was = pad.btn;
+	pad.btn = p.btn;
+
+	/* through the Q2's buttons */
+	PadKey(p.btn, was, PB_A,    Q2K_CENTRE);
+	PadKey(p.btn, was, PB_MENU, Q2K_RETURN);
+	PadKey(p.btn, was, PB_LB,   Q2K_PREV);
+	PadKey(p.btn, was, PB_RB,   Q2K_NEXT);
+	/* B: back in a menu (Return), else the gamepad's (down in flight) */
+	if ((p.btn & PB_B) && !(was & PB_B) && InMenu()) { pad.bCode = Q2K_RETURN; OnKey('d', Q2K_RETURN); }
+	if (!(p.btn & PB_B) && (was & PB_B) && pad.bCode) { OnKey('u', pad.bCode); pad.bCode = 0; }
+	Gamepad_SetButton(pad.port, CCPAD_2, (p.btn & PB_B) && !pad.bCode);
+
+	Gamepad_SetButton(pad.port, CCPAD_3,      p.btn & PB_X);
+	Gamepad_SetButton(pad.port, CCPAD_4,      p.btn & PB_Y);
+	Gamepad_SetButton(pad.port, CCPAD_SELECT, p.btn & PB_VIEW);
+	Gamepad_SetButton(pad.port, CCPAD_LSTICK, p.btn & PB_LS);
+	Gamepad_SetButton(pad.port, CCPAD_RSTICK, p.btn & PB_RS);
+	Gamepad_SetButton(pad.port, CCPAD_UP,     p.btn & PB_UP);
+	Gamepad_SetButton(pad.port, CCPAD_DOWN,   p.btn & PB_DOWN);
+	Gamepad_SetButton(pad.port, CCPAD_LEFT,   p.btn & PB_LEFT);
+	Gamepad_SetButton(pad.port, CCPAD_RIGHT,  p.btn & PB_RIGHT);
+	Gamepad_SetButton(pad.port, CCPAD_ZL,     p.lt > PAD_TRIGGER);
+	Gamepad_SetButton(pad.port, CCPAD_ZR,     p.rt > PAD_TRIGGER);
+
+	/* y as Devices sends it (1.24 turned it over, as SDL's, and both sticks were upside down on the
+	 * Q2). The right stick: squared (fine aim near the centre) and times q2-padlook (PAD_LOOK, 20),
+	 * as ClassiCube's own scale turned a full push into only about 10 degrees a second */
 	{
-		static int lastYaw = -1, lastPitch = -1, lastZ = -99999, lastFly = -1;
-		struct LocalPlayer* lp = &LocalPlayer_Instances[0];
-		int yaw = (int)lp->Base.Yaw, pitch = (int)lp->Base.Pitch;
-		int z = (int)(lp->Base.Position.z * 10), fly = lp->Hacks.Flying;
-		if (yaw != lastYaw || pitch != lastPitch) Platform_Log2("pad: yaw %i pitch %i", &yaw, &pitch);
-		if (z != lastZ)     Platform_Log1("pad: z10 %i", &z);
-		if (fly != lastFly) Platform_Log1("pad: flying %i", &fly);
-		lastYaw = yaw; lastPitch = pitch; lastZ = z; lastFly = fly;
+		float rx = PadAxis(p.rx), ry = PadAxis(p.ry);
+		if (pad.look <= 0) pad.look = Options_GetInt("q2-padlook", 1, 100, PAD_LOOK);
+		rx = rx * (rx < 0 ? -rx : rx) * pad.look;
+		ry = ry * (ry < 0 ? -ry : ry) * pad.look;
+		Gamepad_SetAxis(pad.port, PAD_AXIS_LEFT,  PadAxis(p.lx), PadAxis(p.ly), delta);
+		Gamepad_SetAxis(pad.port, PAD_AXIS_RIGHT, rx, ry, delta);
 	}
-#endif
 }
 
 

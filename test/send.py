@@ -5,8 +5,7 @@ then waits until SECONDS have passed. A DATAGRAM of "burst N X Y [MS]" sends N t
 around (X, Y), MS milliseconds apart (0: at once); "hold N X Y MS" sends N moves to (X, Y) itself, a
 resting finger as Q2 Pod reports one; "ev 1" or "ev 0" writes BTN_TOUCH down or up to the FIFO named by
 Q2_TOUCHDEV (the game reads it as the touchscreen's device). With Q2POD_DROP=1 a datagram goes as Q2 Pod sends it (MSG_DONTWAIT), dropped when
-the game's queue is full, not waited for. A DATAGRAM of "p ..." goes to /tmp/q2pad.client, as q2pad
-sends a controller's state."""
+the game's queue is full, not waited for."""
 import os, shutil, socket, struct, subprocess, sys, time
 start = time.time()
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -18,6 +17,12 @@ for at, msg in lines:
         name = msg.split()[1]
         shutil.copy('test/out/frame.raw', f'test/out/{name}.raw')
         subprocess.run([sys.executable, 'test/view.py', f'test/out/{name}.raw', f'test/out/{name}.png'])
+        continue
+    if msg.startswith('pad '):  # a controller report as Devices sends it: pad BUTTONS LX LY RX RY LT RT
+        try:
+            sock.sendto(('p ' + msg[4:]).encode(), '/tmp/q2-devices.pad')
+        except OSError as e:
+            print('pad:', e)
         continue
     if msg.startswith('ev '):  # the touchscreen device: a finger on (1) or off (0), BTN_TOUCH
         global tsdev
@@ -35,8 +40,7 @@ for at, msg in lines:
     for i, m in enumerate(msgs):
         if i and gap and msg.split()[0] in ('burst', 'hold'): time.sleep(gap / 1000)
         try:
-            if m.startswith('p '): sock.sendto(m.encode(), '/tmp/q2pad.client')  # q2pad, the controller
-            elif os.environ.get('Q2POD_DROP'): sock.sendto(m.encode(), socket.MSG_DONTWAIT, '/tmp/q2-classicube.input.sock')
+            if os.environ.get('Q2POD_DROP'): sock.sendto(m.encode(), socket.MSG_DONTWAIT, '/tmp/q2-classicube.input.sock')
             else: sock.sendto(m.encode(), '/tmp/q2-classicube.input.sock')
         except FileNotFoundError: pass  # the game has gone (a tap's release after Quit)
         except BlockingIOError: pass    # the game's queue full: dropped, as Q2 Pod's are

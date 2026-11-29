@@ -1,3 +1,4 @@
 name=ClassiCube
 game=1
 audio=1
+needs=devices

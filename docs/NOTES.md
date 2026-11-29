@@ -262,6 +262,26 @@ and what was tried and left out.
 To move to a newer ClassiCube: replace `classicube/` with the new source, apply the diff, update
 `CLASSICUBE_COMMIT`, and run `./build.sh` and `test/run.sh`.
 
+- Controllers (1.24): Q2 Pod's Bluetooth app is now Devices (DiamondBond/q2-devices), and a card
+  game can read the whole controller: bound at `/tmp/q2-devices.pad`, it gets each report as
+  `p BUTTONS LX LY RX RY LT RT`, and Devices presses none of the Q2's controls but the Xbox button
+  (Return). `q2/Window_Q2.c` binds it (`Gamepads_Init`, unlinked at the end so Devices drives the Q2
+  again), a thread keeps the latest report behind a sequence count, and `Gamepads_Process` gives it
+  to ClassiCube's gamepad input each frame: left stick walk, right stick look (dead zone 5000 of
+  32768), LT place, RT break, X pick, Y inventory, LS speed, D-pad walk and menu navigation, B fly
+  down (`q2_padBinds`, overridable as `pad-...` in `options.txt`). A, Menu, LB and RB go through
+  the Q2's buttons' own paths (Centre, Return, Previous, Next), so A double-jumps to fly, flies up
+  held and presses the on-screen keyboard's keys; B in a menu is Return. A report with anything
+  pressed or pushed counts as input for the 5-minute idle quit. `card/q2app` has `needs=devices`.
+  `test/pad.txt` (in `test/run.sh`, `pad ...` in `test/send.py`): the stick walks, Menu pauses,
+  B goes back; D-pad and A move through and press menu buttons.
+
+- Controller fix (1.25): on the Q2 both sticks were upside down: Devices' y goes in as it comes
+  (not negated, as SDL's is). And ClassiCube's pad scale turned a full right stick only about 10
+  degrees a second (60 units a second at the camera's 0.16 degrees a unit, sensitivity 42): the
+  right stick is now squared (fine aim near the centre) and times `q2-padlook` (20), about 190
+  degrees a second at a full push.
+
 ## What it doesn't do yet
 
 - **Music.** The sounds play (`q2/Audio_Q2.c`: a mixer thread on ALSA, Q2 Pod's `audio=1`

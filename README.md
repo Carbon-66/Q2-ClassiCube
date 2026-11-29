@@ -26,34 +26,13 @@ Copy `dist/.classicube` (or the card zip's `.classicube`) to the root of the car
 | Tap / hold | Place / break a block | Select |
 | Hotbar | Pick a block; ⋯ opens the inventory | |
 
-### Bluetooth controller
-
-With an Xbox One S / Xbox Wireless controller connected through Q2 Pod's q2pad, the game reads the
-controller itself, laid out as on Minecraft's consoles:
-
-| Control | In the game | In menus |
-| --- | --- | --- |
-| Left stick | Walk | |
-| Right stick | Look around | |
-| D-pad | Walk | Move the selection |
-| A | Jump / swim up / fly up | Select |
-| A twice quickly | Fly on or off | |
-| B | Fly down | |
-| Y | Inventory | |
-| LT / RT | Place / break a block | |
-| LB / RB | Hotbar slot left / right | |
-| Left stick click | Sprint (with speed hacks on) | |
-| Menu | Pause menu | |
-| Hold the Xbox button | Save and quit | Save and quit |
-
-The Q2's own wheel, buttons and touchscreen keep working alongside. Look speed follows the
-Sensitivity option.
-
 ## Features
 
 - Both processor cores draw the world, and hidden parts are skipped: about 30 to 50 frames a second.
 - Minecraft-style blue sky, block sounds and footsteps, large menus and hotbar for the small screen.
 - Graphics options: View distance (64), Render scale, Fast leaves, Occlusion, Second core.
+- Xbox and other Bluetooth controllers through [Devices](https://github.com/DiamondBond/q2-devices)
+  (`needs=devices`): sticks to walk and look, triggers to place and break.
 - An on-screen keyboard driven by the wheel, and saving on exit and every five minutes.
 
 The player's guide is [card/README.txt](card/README.txt). How it was built, measured and tuned is

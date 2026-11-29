@@ -11,7 +11,6 @@ struct sockaddr {
 #define AF_UNIX 1
 #define SOCK_DGRAM 1
 #define SOCK_CLOEXEC 0x80000
-#define SOCK_NONBLOCK 0x80 /* MIPS O_NONBLOCK */
 #define MSG_DONTWAIT 0x40
 int socket(int, int, int);
 int bind(int, const void *, socklen_t);

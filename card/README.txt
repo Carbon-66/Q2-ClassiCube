@@ -31,6 +31,28 @@ The first start makes a new world. It's saved when you leave, and every five min
 | Hold | Break a block | |
 | Hotbar | Pick a block; ⋯ opens the inventory | |
 
+### With a controller
+
+An Xbox controller (or another Bluetooth gamepad) works through **Devices**, Q2 Pod's Bluetooth
+app, which the App Store installs with the game. Pair it in **System settings → Bluetooth**.
+
+| Controller | In the game | In menus |
+| --- | --- | --- |
+| Left stick | Walk | Move between buttons |
+| Right stick | Look around | |
+| A | Jump; twice quickly to fly; hold to fly up | Select |
+| B | Fly down | Back |
+| Menu | Pause menu | Back |
+| LB / RB | Hotbar slot left / right | |
+| LT / RT | Place / break a block | |
+| X | Pick the block you're looking at | |
+| Y | Inventory | |
+| LS (click) | Speed | |
+| D-pad | Walk | Move between buttons |
+| Xbox button | Back; hold to save and quit | |
+
+The right stick's turning speed is `q2-padlook` in `options.txt` (20 by default; higher is faster).
+
 When typing, the wheel moves between keys on the on-screen keyboard, Centre presses one, and
 Return closes it. You can tap the keys too.
 
